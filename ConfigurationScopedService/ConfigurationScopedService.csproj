@@ -1,17 +1,18 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>netstandard2.0</TargetFramework>
+		<TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
+		<IsAotCompatible Condition="'$(TargetFramework)' == 'net10.0'">true</IsAotCompatible>
 	</PropertyGroup>
 
 	<PropertyGroup>
 		<RootNamespace>MBL.ConfigurationScopedService</RootNamespace>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<Company>$(Authors)</Company>
-		<Description>ConfigurationScoped lifetime to faciliate safe reloading of services in a live application.</Description>
+		<Description>Painless live reloading for services built from configuration.</Description>
 		<Authors>Clay Brooks</Authors>
 		<Copyright>This is free and unencumbered software released into the public domain.</Copyright>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
@@ -19,18 +20,47 @@
 		<RepositoryUrl>https://github.com/claybrooks/configuration-scoped-service</RepositoryUrl>
 		<PackageTags>aspnet;service;lifetime;configuration;reload</PackageTags>
 		<PackageLicenseExpression>Unlicense</PackageLicenseExpression>
-		<Version>1.1.3</Version>
+		<Version>2.0.0</Version>
 		<Title>ConfigurationScopedService</Title>
-		<PackageReleaseNotes>Updates nugets and namespace</PackageReleaseNotes>
+		<PackageReleaseNotes>New: [ConfigurationScopedProxy] generates a forwarding proxy so disposable services can be injected directly, and [ConfigurationScopedProxy&lt;T&gt;] on a partial class generates a wrapper for a type you don't own, including its extension members in scope, with compile-time checks (CSS001-CSS005, CSS010-CSS013) and code fixes for CSS010; services whose constructor can't take their options are refused at registration (CSS012); disposing an injected proxy or a scope's shared instance is reported (CSS013); synchronous waits longer than 500 ms are logged once; event handlers attached through a proxy are removed when its scope ends; no reflection: constructors and proxy registration are generated at compile time, so applications can be trimmed and published with Native AOT without warnings (CSS014 reports registrations whose constructor call can't be generated); wrappers declared in class libraries are registered by the assemblies using them; proxy calls allocate nothing; targets .NET 10 and .NET Standard 2.0 (netstandard2.1 dropped); the generator runs on the .NET 8 SDK and later (C# 14 extension members are forwarded with the .NET 11 SDK); ScopeFactoryOnly(); IConfigurationScopedServiceDiagnostics.WhenIdleAsync() for tests; event driven core (no polling); async factories (UseAsyncFactory); RetryFailedRebuilds; MaxLiveInstances (0 = no limit); ValidateOnStart; OnSwapped; IConfigurationScopedServiceDiagnostics, ConfigurationScopedServicesHealthCheck and metrics; services bound to several options sections (WithOptions&lt;T&gt;); DebounceChanges; TimeProvider support. Safer: a service with no usable instance fails callers with ConfigurationScopedServiceUnavailableException and retries with backoff instead of hanging; factories cannot resolve scoped services; resolving from the root provider (e.g. from a singleton) throws; conflicting registrations, null keys and disposable services registered for direct injection without a proxy are refused. Breaking: builder based registration; IConfigurationScopedServiceScopeFactory&lt;T&gt; and IConfigurationScopedServiceScope&lt;T&gt; renamed IServiceScopeFactory&lt;T&gt; and IServiceScope&lt;T&gt;; DrainBeforeSwap(timeout) replaces blocking mode; the low-level accessor IConfigurationScoped&lt;T&gt; (namespace MBL.ConfigurationScopedService.Advanced); no dependency on ASP.NET Core or Nito packages.</PackageReleaseNotes>
 	</PropertyGroup>
 
+	<!-- The version as a constant, for the meter, so it isn't read from the assembly at run time -->
+	<Target Name="GeneratePackageVersion" BeforeTargets="CoreCompile">
+		<PropertyGroup>
+			<PackageVersionFile>$(IntermediateOutputPath)PackageVersion.g.cs</PackageVersionFile>
+		</PropertyGroup>
+		<WriteLinesToFile File="$(PackageVersionFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+		                  Lines="namespace MBL.ConfigurationScopedService.Internal%3B internal static class PackageVersion { public const string Value = &quot;$(Version)&quot;%3B }" />
+		<ItemGroup>
+			<Compile Include="$(PackageVersionFile)" />
+			<FileWrites Include="$(PackageVersionFile)" />
+		</ItemGroup>
+	</Target>
+
 	<ItemGroup>
-		<PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.11" />
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
-		<PackageReference Include="Microsoft.Extensions.Options" Version="10.0.9" />
-		<PackageReference Include="Nito.AsyncEx.Coordination" Version="5.1.2" />
-		<PackageReference Include="Nito.Disposables" Version="2.5.0" />
-		<None Include="$(SolutionDir)README.md" Pack="true" PackagePath="\" />
+		<PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.Extensions.Options" Version="11.0.1" />
+		<None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="\" Link="README.md" />
+		<InternalsVisibleTo Include="ConfigurationScopedService.Tests" />
+		<InternalsVisibleTo Include="ConfigurationScopedService.Benchmarks" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+		<PackageReference Include="Microsoft.Bcl.TimeProvider" Version="11.0.1" />
+		<PackageReference Include="System.Diagnostics.DiagnosticSource" Version="11.0.1" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\ConfigurationScopedService.Generators\ConfigurationScopedService.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+		<ProjectReference Include="..\ConfigurationScopedService.Generators.Roslyn4.8\ConfigurationScopedService.Generators.Roslyn4.8.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+		<ProjectReference Include="..\ConfigurationScopedService.CodeFixes\ConfigurationScopedService.CodeFixes.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+		<None Include="..\ConfigurationScopedService.Generators\bin\$(Configuration)\netstandard2.0\ConfigurationScopedService.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/roslyn5.12/cs" Visible="false" />
+		<None Include="..\ConfigurationScopedService.Generators.Roslyn4.8\bin\$(Configuration)\netstandard2.0\ConfigurationScopedService.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/roslyn4.8/cs" Visible="false" />
+		<None Include="..\ConfigurationScopedService.CodeFixes\bin\$(Configuration)\netstandard2.0\ConfigurationScopedService.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/roslyn5.12/cs" Visible="false" />
+		<None Include="..\ConfigurationScopedService.CodeFixes\bin\$(Configuration)\netstandard2.0\ConfigurationScopedService.CodeFixes.dll" Pack="true" PackagePath="analyzers/dotnet/roslyn4.8/cs" Visible="false" />
 	</ItemGroup>
 
 </Project>

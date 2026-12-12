@@ -1,0 +1,29 @@
+<Project>
+
+	<!-- The generator and analyzers, built once per supported compiler.  Each project sets RoslynVersion and imports this file;
+	     the package ships each build in analyzers/dotnet/roslynX.Y and the SDK picks the newest its compiler supports.  Code
+	     that needs a newer compiler goes in RoslynFeatures.cs, behind ROSLYN5. -->
+	<PropertyGroup>
+		<TargetFramework>netstandard2.0</TargetFramework>
+		<Nullable>enable</Nullable>
+		<LangVersion>latest</LangVersion>
+		<ImplicitUsings>disable</ImplicitUsings>
+		<IsRoslynComponent>true</IsRoslynComponent>
+		<EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+		<IsPackable>false</IsPackable>
+		<AssemblyName>ConfigurationScopedService.Generators</AssemblyName>
+		<RootNamespace>MBL.ConfigurationScopedService.Generators</RootNamespace>
+		<EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+		<!-- Release tracking files are for analyzers published on their own -->
+		<NoWarn>$(NoWarn);RS2008</NoWarn>
+		<DefineConstants Condition="$([System.Version]::Parse('$(RoslynVersion)').Major) &gt;= 5">$(DefineConstants);ROSLYN5</DefineConstants>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<Compile Include="$(MSBuildThisFileDirectory)*.cs" />
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(RoslynVersion)" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="$(RoslynAnalyzersVersion)" PrivateAssets="all" />
+		<InternalsVisibleTo Include="ConfigurationScopedService.Tests" />
+	</ItemGroup>
+
+</Project>

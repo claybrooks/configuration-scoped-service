@@ -1,7 +1,12 @@
 using MBL.ConfigurationScopedService;
 using WebApiSample;
+using WebApiSample.Showcase;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Runtime overrides (PUT /config) so every demo can be driven from Swagger.  Added last, so overrides win.
+var runtime_configuration = builder.Configuration.AddRuntimeConfiguration();
+builder.Services.AddSingleton(runtime_configuration);
 
 // Add services to the container.
 
@@ -13,31 +18,41 @@ builder.Services.AddOpenApi();
 builder.Services.Configure<MyOptions>(MyOptionKeys.Options1, builder.Configuration.GetSection("MyOptions1"));
 builder.Services.Configure<MyOptions>(MyOptionKeys.Options2, builder.Configuration.GetSection("MyOptions2"));
 
-var runtime_options = new ConfigurationScopeRuntimeOptions() { BlockOnSwap = false };
+// Each MyService is keyed and gets it's own named options instance.
+// Service1's factory throws when MyOptions1:WorkValue is "throw".  Set it while the app is running to see a failed rebuild
+// keep the previous instance in service, then set it to anything else to recover.
+builder.Services.AddKeyedConfigurationScoped<MyOptions, MyService>(MyServiceKeys.Service1, b => b
+    .WithOptionsName(MyOptionKeys.Options1)
+    .UseFactory((sp, options) =>
+    {
+        if (options.WorkValue == "throw")
+        {
+            throw new InvalidOperationException("MyOptions1:WorkValue is \"throw\"; refusing to build Service1.");
+        }
 
-var _throw = false;
-// Each MyService is keyed and gets it's own named options instance
-builder.Services.AddKeyedConfigurationScoped<MyOptions, MyService>(MyServiceKeys.Service1, MyOptionKeys.Options1, runtime_options, (sp, key, options) =>
-{
-    if (_throw)
-    {
-        throw new Exception("Ooops");
-    }
-    else
-    {
-        _throw = true;
         return new MyService(options);
-    }
-});
-builder.Services.AddKeyedConfigurationScoped<MyOptions, MyService>(MyServiceKeys.Service2, MyOptionKeys.Options2, runtime_options, (sp, key, options) => new MyService(options));
+    }));
 
-// Our background service keeps the scope open for 10 seconds.  You can play with the blockonswap flag to see how this
-// affects api calls to the service while the backgroundscope is waiting to be release.
+// Uncomment DrainBeforeSwap to see how the background service's 10 second scope delays api calls during a swap, and how
+// the swap is abandoned (old instance kept) when it takes longer than the drain timeout.
+builder.Services.AddKeyedConfigurationScoped<MyOptions, MyService>(MyServiceKeys.Service2, b => b
+    .WithOptionsName(MyOptionKeys.Options2)
+    .UseFactory((sp, options) => new MyService(options))
+    //.DrainBeforeSwap(TimeSpan.FromSeconds(15))
+    .WarnWhenPhaseOutExceeds(TimeSpan.FromSeconds(30)));
+
+// One registration per style of using the library; see Showcase/ShowcaseController.cs and GET /showcase
+builder.Services.AddShowcase(builder.Configuration);
+
+// One health check covers every configuration scoped service
+builder.Services.AddHealthChecks().AddCheck<ConfigurationScopedServicesHealthCheck>("configuration-scoped-services");
+
+// Our background service keeps the scope open for 10 seconds.
 builder.Services.AddSingleton<IHostedService, MyBackgroundService>(
-    sp => new MyBackgroundService(MyServiceKeys.Service1, sp.GetRequiredKeyedService<IConfigurationScopedServiceScopeFactory<MyService>>(MyServiceKeys.Service1)));
+    sp => new MyBackgroundService(MyServiceKeys.Service1, sp.GetRequiredKeyedService<IServiceScopeFactory<MyService>>(MyServiceKeys.Service1)));
 
 builder.Services.AddSingleton<IHostedService, MyBackgroundService>(
-    sp => new MyBackgroundService(MyServiceKeys.Service2, sp.GetRequiredKeyedService<IConfigurationScopedServiceScopeFactory<MyService>>(MyServiceKeys.Service2)));
+    sp => new MyBackgroundService(MyServiceKeys.Service2, sp.GetRequiredKeyedService<IServiceScopeFactory<MyService>>(MyServiceKeys.Service2)));
 
 var app = builder.Build();
 
@@ -48,15 +63,25 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI(options =>
     {
         options.EnableTryItOutByDefault();
-        options.SwaggerEndpoint("/openapi/v1.json", "Dummy API");
-    }); // Adds Swagger UI for interactive API testing
+        options.SwaggerEndpoint("/openapi/v1.json", "ConfigurationScopedService samples");
+        options.DocumentTitle = "ConfigurationScopedService samples";
+
+        // Groups are numbered; list them in that order
+        options.ConfigObject.AdditionalItems["tagsSorter"] = "alpha";
+    });
+
+    app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 }
 
 app.UseHttpsRedirection();
 
 app.UseAuthorization();
 
+app.MapScenarios();
+app.MapRuntimeConfiguration();
 app.MapControllers();
+app.MapShowcaseMinimalApis();
+app.MapHealthChecks("/health");
 
 app.Run();
 
@@ -74,16 +99,10 @@ namespace WebApiSample
         public const string Options2 = nameof(Options2);
     }
 
-//public class MyOptions
-//{
-//    public bool Enabled { get; set; }
-//    public int WorkValue { get; set; }
-//}
-
     public class MyOptions : IEquatable<MyOptions>
     {
         public bool Enabled { get; set; }
-        public int WorkValue { get; set; }
+        public string WorkValue { get; set; } = "";
 
         public bool Equals(MyOptions? other)
         {
@@ -120,7 +139,7 @@ namespace WebApiSample
             return _options.Enabled;
         }
 
-        public int DoWork()
+        public string DoWork()
         {
             if (!IsEnabled())
             {
