@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- Code fixes for the analyzers.  Kept apart from the generator because they need the Workspaces layer, which compilers
+	     running outside an IDE don't load.  Built against the oldest Roslyn the package supports, so the same assembly ships
+	     next to every build of the generator. -->
+	<PropertyGroup>
+		<TargetFramework>netstandard2.0</TargetFramework>
+		<Nullable>enable</Nullable>
+		<LangVersion>latest</LangVersion>
+		<ImplicitUsings>disable</ImplicitUsings>
+		<IsRoslynComponent>true</IsRoslynComponent>
+		<IsPackable>false</IsPackable>
+		<RootNamespace>MBL.ConfigurationScopedService.CodeFixes</RootNamespace>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.8.0" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0" PrivateAssets="all" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Compile Include="..\ConfigurationScopedService.Generators\Symbols.cs" Link="Symbols.cs" />
+	</ItemGroup>
+
+</Project>

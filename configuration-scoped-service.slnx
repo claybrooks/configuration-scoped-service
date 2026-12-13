@@ -1,11 +1,14 @@
 <Solution>
   <Folder Name="/Samples/">
-    <Project Path="BackgroundWorkerSample/BackgroundWorkerSample.csproj" />
-    <Project Path="TestApi/IOptionsMonitorSample.csproj" />
     <Project Path="WebApiSample/WebApiSample.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="README.md" />
   </Folder>
+  <Project Path="ConfigurationScopedService.Benchmarks/ConfigurationScopedService.Benchmarks.csproj" />
+  <Project Path="ConfigurationScopedService.CodeFixes/ConfigurationScopedService.CodeFixes.csproj" />
+  <Project Path="ConfigurationScopedService.Generators.Roslyn4.8/ConfigurationScopedService.Generators.Roslyn4.8.csproj" />
+  <Project Path="ConfigurationScopedService.Generators/ConfigurationScopedService.Generators.csproj" />
+  <Project Path="ConfigurationScopedService.Tests/ConfigurationScopedService.Tests.csproj" />
   <Project Path="ConfigurationScopedService/ConfigurationScopedService.csproj" />
 </Solution>

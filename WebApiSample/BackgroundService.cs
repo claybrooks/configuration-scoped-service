@@ -5,9 +5,9 @@ namespace WebApiSample;
 internal class MyBackgroundService : BackgroundService
 {
     private readonly string _serviceKey;
-    private readonly IConfigurationScopedServiceScopeFactory<MyService> _scopeFactory;
+    private readonly IServiceScopeFactory<MyService> _scopeFactory;
 
-    public MyBackgroundService(string serviceKey, IConfigurationScopedServiceScopeFactory<MyService> scopeFactory)
+    public MyBackgroundService(string serviceKey, IServiceScopeFactory<MyService> scopeFactory)
     {
         _serviceKey = serviceKey;
         _scopeFactory = scopeFactory;

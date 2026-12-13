@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- For the .NET 11 SDK and later: everything, including C# 14 extension members -->
+	<PropertyGroup>
+		<RoslynVersion>5.12.0</RoslynVersion>
+		<RoslynAnalyzersVersion>5.12.0</RoslynAnalyzersVersion>
+	</PropertyGroup>
+
+	<Import Project="Generator.props" />
+
+</Project>

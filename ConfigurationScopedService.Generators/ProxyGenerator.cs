@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace MBL.ConfigurationScopedService.Generators;
+
+[Generator(LanguageNames.CSharp)]
+public sealed class ProxyGenerator : IIncrementalGenerator
+{
+    private static readonly ConditionalWeakTable<Compilation, ProxyIndex?> Indexes = new();
+
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var interfaces = context.SyntaxProvider.ForAttributeWithMetadataName(
+            Names.ProxyAttribute,
+            static (node, _) => node is InterfaceDeclarationSyntax,
+            static (ctx, _) =>
+            {
+                var symbol = (INamedTypeSymbol)ctx.TargetSymbol;
+                return ProxyShape.GetProblems(symbol).Count > 0
+                    ? null
+                    : new GeneratedProxy(ProxyEmitter.GetHintName(symbol), ProxyEmitter.EmitForInterface(symbol), ProxyEmitter.GetRegistration(symbol, marker: null));
+            });
+
+        var markers = context.SyntaxProvider.ForAttributeWithMetadataName(
+            Names.MarkerAttribute,
+            static (node, _) => node is ClassDeclarationSyntax,
+            static (ctx, _) =>
+            {
+                // A partial class with several declarations is reported once per declaration; generate it once
+                var marker = (INamedTypeSymbol)ctx.TargetSymbol;
+                var first = marker.DeclaringSyntaxReferences.First();
+                if (ctx.TargetNode.SyntaxTree != first.SyntaxTree || ctx.TargetNode.SpanStart != first.Span.Start ||
+                    ctx.Attributes[0].AttributeClass?.TypeArguments.FirstOrDefault() is not INamedTypeSymbol target ||
+                    ProxyShape.GetMarkerProblems(marker, target).Count > 0)
+                {
+                    return null;
+                }
+
+                var forward_extensions = target.TypeKind == TypeKind.Class &&
+                    !ctx.Attributes[0].NamedArguments.Any(a => a.Key == "ForwardExtensions" && a.Value.Value is false);
+                var extensions = forward_extensions
+                    ? ProxyShape.GetExtensions(ctx.SemanticModel, ctx.TargetNode.SpanStart, target, marker, ProxyShape.GetClassMembers(target, marker.Name, problems: null))
+                    : new List<ProxyShape.Extension>();
+
+                return new GeneratedProxy(ProxyEmitter.GetMarkerHintName(marker), ProxyEmitter.EmitForMarker(marker, target, extensions), ProxyEmitter.GetRegistration(target, marker));
+            });
+
+        var registrations = context.SyntaxProvider.CreateSyntaxProvider(
+            static (node, _) => node is InvocationExpressionSyntax { Expression: var expression } &&
+                                (expression is MemberAccessExpressionSyntax { Name: var name } ? name : expression as SimpleNameSyntax)?.Identifier.ValueText is "AddConfigurationScoped" or "AddKeyedConfigurationScoped",
+            static (ctx, ct) => ctx.SemanticModel.GetOperation(ctx.Node, ct) is IInvocationOperation invocation && RegistrationSite.Read(invocation) is { } site
+                ? GetStatements(site, ctx.SemanticModel.Compilation)
+                : "");
+
+        var assembly = context.CompilationProvider.Select(static (c, _) =>
+            (Module: Names.ProxyModule(c.Assembly), NeedsAttribute: c.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute") is null));
+
+        context.RegisterSourceOutput(interfaces, static (ctx, proxy) => proxy?.AddTo(ctx));
+        context.RegisterSourceOutput(markers, static (ctx, proxy) => proxy?.AddTo(ctx));
+
+        context.RegisterSourceOutput(interfaces.Collect().Combine(markers.Collect()).Combine(registrations.Collect()).Combine(assembly), static (ctx, input) =>
+        {
+            var (((iface, marker), sites), (module, needs_attribute)) = input;
+            var proxies = iface.Concat(marker).OfType<GeneratedProxy>().OrderBy(p => p.HintName, StringComparer.Ordinal).ToList();
+            var statements = sites.SelectMany(s => s.Split(new[] { '\u0001' }, StringSplitOptions.RemoveEmptyEntries)).Distinct().OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+            if (proxies.Count > 0)
+            {
+                ctx.AddSource("ConfigurationScopedProxies.g.cs", EmitProxyModule(module, proxies));
+            }
+
+            if (statements.Count > 0)
+            {
+                ctx.AddSource("ConfigurationScopedRegistrations.g.cs", EmitRegistrations(statements));
+            }
+
+            // The compiler recognizes the attribute by name, so older target frameworks get a declaration of it
+            if (needs_attribute && (proxies.Count > 0 || statements.Count > 0))
+            {
+                ctx.AddSource("ModuleInitializerAttribute.g.cs", """
+                    // <auto-generated/>
+                    namespace System.Runtime.CompilerServices
+                    {
+                        [global::System.AttributeUsage(global::System.AttributeTargets.Method, Inherited = false)]
+                        internal sealed class ModuleInitializerAttribute : global::System.Attribute
+                        {
+                        }
+                    }
+                    """);
+            }
+        });
+    }
+
+    // What the assembly registering a service must register for it: its constructor, and the proxies of the assembly
+    // declaring its proxy, which may not have run yet.  Joined by \u0001 to stay cacheable.
+    private static string GetStatements(RegistrationSite site, Compilation compilation)
+    {
+        var statements = new List<string>();
+
+        if (site is { NeedsConstructor: true, Implementation: { } implementation, Options: { Count: > 0 } options } &&
+            ConstructorEmitter.Emit(implementation, options, site.MultiOptions, compilation, out var code, out _) == ConstructorEmitter.Outcome.Generated)
+        {
+            statements.Add(code);
+        }
+
+        if (Indexes.GetValue(compilation, ProxyIndex.Create) is { } index && !Symbols.ContainsTypeParameters(site.Service) &&
+            compilation.IsSymbolAccessibleWithin(site.Service, compilation.Assembly) && index.GetProxyAssembly(site.Service) is { } proxy_assembly)
+        {
+            var own = SymbolEqualityComparer.Default.Equals(proxy_assembly, compilation.Assembly);
+            var module = Names.FullProxyModule(proxy_assembly);
+
+            if (own || proxy_assembly.GetTypeByMetadataName($"{Names.GeneratedNamespace}.{Names.ProxyModule(proxy_assembly)}") is not null)
+            {
+                if (index.IsGenericInterfaceProxy(site.Service) && site.Service is INamedTypeSymbol closed)
+                {
+                    statements.Add($"{Names.Proxies}.RegisterProxy<{closed.Display()}>({module}.{Names.GenericProxyFactory(closed.OriginalDefinition)}<{string.Join(", ", closed.TypeArguments.Select(t => t.Display()))}>);");
+                }
+                else if (!own)
+                {
+                    statements.Add($"{module}.Register();");
+                }
+            }
+        }
+
+        return string.Join("\u0001", statements);
+    }
+
+    private static string EmitProxyModule(string className, List<GeneratedProxy> proxies)
+    {
+        var sb = new StringBuilder($$"""
+            // <auto-generated/>
+            #nullable enable
+
+            namespace {{Names.GeneratedNamespace}}
+            {
+                {{Names.GeneratedCode}}
+                {{Names.Hidden}}
+                public static class {{className}}
+                {
+                    private static int __registered;
+
+                    [global::System.Runtime.CompilerServices.ModuleInitializer]
+                    internal static void Initialize() => Register();
+
+                    public static void Register()
+                    {
+                        if (global::System.Threading.Interlocked.Exchange(ref __registered, 1) != 0)
+                        {
+                            return;
+                        }
+
+            """);
+
+        foreach (var statement in proxies.Select(p => p.Statement).OfType<string>())
+        {
+            sb.Append("            ").Append(statement).Append('\n');
+        }
+
+        sb.Append("        }\n");
+        foreach (var member in proxies.Select(p => p.Member).OfType<string>())
+        {
+            sb.Append("\n        ").Append(member).Append('\n');
+        }
+
+        return sb.Append("    }\n}\n").ToString();
+    }
+
+    private static string EmitRegistrations(List<string> statements)
+    {
+        var sb = new StringBuilder($$"""
+            // <auto-generated/>
+            #nullable disable
+
+            namespace {{Names.GeneratedNamespace}}
+            {
+                {{Names.GeneratedCode}}
+                {{Names.Hidden}}
+                internal static class ConfigurationScopedRegistrations
+                {
+                    [global::System.Runtime.CompilerServices.ModuleInitializer]
+                    internal static void Register()
+                    {
+
+            """);
+
+        foreach (var line in statements.SelectMany(s => s.Split('\n').Append("")))
+        {
+            sb.Append(line.Length > 0 ? "            " : "").Append(line).Append('\n');
+        }
+
+        return sb.Append("        }\n    }\n}\n").ToString();
+    }
+
+    private sealed class GeneratedProxy(string hintName, string source, (string? Statement, string? Member) registration) : IEquatable<GeneratedProxy>
+    {
+        public string HintName { get; } = hintName;
+        public string Source { get; } = source;
+        public string? Statement { get; } = registration.Statement;
+        public string? Member { get; } = registration.Member;
+
+        public void AddTo(SourceProductionContext context) => context.AddSource(HintName, Source);
+
+        public bool Equals(GeneratedProxy? other) => other is not null && (HintName, Source, Statement, Member) == (other.HintName, other.Source, other.Statement, other.Member);
+        public override bool Equals(object? obj) => Equals(obj as GeneratedProxy);
+        public override int GetHashCode() => HintName.GetHashCode() ^ Source.GetHashCode();
+    }
+}

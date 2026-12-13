@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- For the .NET 8, 9 and 10 SDKs: the same sources, without what needs Roslyn 5 -->
+	<PropertyGroup>
+		<RoslynVersion>4.8.0</RoslynVersion>
+		<RoslynAnalyzersVersion>3.11.0</RoslynAnalyzersVersion>
+	</PropertyGroup>
+
+	<Import Project="..\ConfigurationScopedService.Generators\Generator.props" />
+
+</Project>
